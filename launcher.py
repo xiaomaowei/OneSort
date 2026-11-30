@@ -25,6 +25,12 @@ SURFACE = "#f0f4f9"
 WHITE = "#ffffff"
 ACCENT = "#1846ab"
 ALL_APPS = object()
+ALL_LOCATIONS = "全部位置"
+APP_COLUMNS = (
+    ("name", "#0", "App 名稱"),
+    ("package_name", "package", "套件名稱"),
+    ("folder", "folder", "所在資料夾"),
+)
 
 
 def read_json(name):
@@ -57,7 +63,14 @@ class Launcher:
         self.sync_pending = False
         self.editor_controls = []
         self.app_icons = {}
+        self.visible_apps = []
         self.query = tk.StringVar()
+        self.name_filter = tk.StringVar()
+        self.package_filter = tk.StringVar()
+        self.location_filter = tk.StringVar(value=ALL_LOCATIONS)
+        self.location_choices = {ALL_LOCATIONS: ALL_APPS}
+        self.sort_field = "name"
+        self.sort_descending = False
         self.notice = tk.StringVar(value="就緒")
         self.summary = tk.StringVar()
         self.last_record = tk.StringVar()
@@ -156,7 +169,7 @@ class Launcher:
 
     def build_layout(self):
         self.layout_tab.columnconfigure(1, weight=1)
-        self.layout_tab.rowconfigure(2, weight=1)
+        self.layout_tab.rowconfigure(3, weight=1)
         ttk.Label(self.layout_tab, text="資料夾", style="Surface.TLabel",
                   font=(FONT, 11, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 9))
         folder_actions = ttk.Frame(self.layout_tab, style="Surface.TFrame")
@@ -166,7 +179,7 @@ class Launcher:
             self.button(folder_actions, "改名", self.rename_selected),
         ])
         left = ttk.Frame(self.layout_tab, style="Surface.TFrame")
-        left.grid(row=2, column=0, sticky="nsew", padx=(0, 14))
+        left.grid(row=2, column=0, rowspan=2, sticky="nsew", padx=(0, 14))
         self.folder_table = self.table(left, (
             ("folder", "名稱", 170, False), ("count", "App", 55, False)))
         self.folder_table.bind("<<TreeviewSelect>>", self.refresh_apps)
@@ -189,14 +202,54 @@ class Launcher:
         ])
         ttk.Label(app_actions, text="Ctrl／Shift 多選", style="Surface.TLabel",
                   foreground=MUTED).pack(side="left", padx=4)
+        self.build_app_filters()
         right = ttk.Frame(self.layout_tab, style="Surface.TFrame")
-        right.grid(row=2, column=1, sticky="nsew")
+        right.grid(row=3, column=1, sticky="nsew")
         self.app_table = self.table(right, (
             ("package", "套件名稱", 210, True),
             ("folder", "所在資料夾", 102, False)))
         self.app_table.configure(show="tree headings", selectmode="extended")
-        self.app_table.heading("#0", text="App 名稱", anchor="w")
         self.app_table.column("#0", width=220, minwidth=155, stretch=True)
+        for field, column, _ in APP_COLUMNS:
+            self.app_table.heading(column, anchor="w", command=lambda key=field: self.sort_apps(key))
+        self.update_app_headings()
+
+    def build_app_filters(self):
+        bar = ttk.Frame(self.layout_tab, style="Surface.TFrame")
+        bar.grid(row=2, column=1, sticky="ew", pady=(0, 8))
+        for column, label, value in (
+            (0, "名稱", self.name_filter), (2, "套件", self.package_filter),
+        ):
+            ttk.Label(bar, text=label, style="Surface.TLabel").grid(row=0, column=column, padx=(0, 5))
+            ttk.Entry(bar, textvariable=value, width=12).grid(
+                row=0, column=column + 1, sticky="ew", padx=(0, 10))
+            bar.columnconfigure(column + 1, weight=1)
+        ttk.Label(bar, text="位置", style="Surface.TLabel").grid(row=0, column=4, padx=(0, 5))
+        self.location_combo = ttk.Combobox(bar, textvariable=self.location_filter,
+                                           state="readonly", width=15)
+        self.location_combo.grid(row=0, column=5, sticky="ew", padx=(0, 10))
+        bar.columnconfigure(5, weight=1)
+        ttk.Button(bar, text="清除篩選", command=self.clear_app_filters).grid(row=0, column=6)
+        for value in (self.name_filter, self.package_filter, self.location_filter):
+            value.trace_add("write", self.refresh_apps)
+
+    def clear_app_filters(self):
+        for field, default in ((self.query, ""), (self.name_filter, ""), (self.package_filter, ""),
+                               (self.location_filter, ALL_LOCATIONS)):
+            if field.get() != default:
+                field.set(default)
+
+    def update_app_headings(self):
+        for field, column, label in APP_COLUMNS:
+            direction = " ▼" if self.sort_descending else " ▲"
+            suffix = direction if field == self.sort_field else ""
+            self.app_table.heading(column, text=label + suffix)
+
+    def sort_apps(self, field):
+        self.sort_descending = not self.sort_descending if field == self.sort_field else False
+        self.sort_field = field
+        self.update_app_headings()
+        self.refresh_apps()
 
     def build_preview(self):
         top = ttk.Frame(self.preview_tab, style="Surface.TFrame")
@@ -269,6 +322,11 @@ class Launcher:
         self.fill(self.folder_table, [(label, len(apps)) for _, label, apps in self.folder_groups])
         current = next((index for index, (key, _, _) in enumerate(self.folder_groups) if key == selected), 0)
         self.folder_table.selection_set(str(current))
+        self.location_choices = {ALL_LOCATIONS: ALL_APPS, "散置 App": None}
+        self.location_choices.update({f"資料夾 · {folder}": folder for folder in groups if folder})
+        self.location_combo.configure(values=tuple(self.location_choices))
+        if self.location_filter.get() not in self.location_choices:
+            self.location_filter.set(ALL_LOCATIONS)
         self.refresh_apps()
         self.summary.set(f"{len(rows)} 個 App　·　{len(groups) - 1} 個草稿資料夾")
         self.render_preview()
@@ -313,10 +371,25 @@ class Launcher:
             return
         _, name, apps = self.folder_groups[int(chosen[0])]
         term = self.query.get().strip().casefold()
-        self.visible_apps = [app for app in apps if not term or term in app["name"].casefold()
-                             or term in (app["package_name"] or "").casefold()]
+        name_filter = self.name_filter.get().strip().casefold()
+        package_filter = self.package_filter.get().strip().casefold()
+        location = self.location_choices.get(self.location_filter.get(), ALL_APPS)
+        selected_packages = {self.visible_apps[int(index)]["package_name"]
+                             for index in self.app_table.selection()}
+        selected_packages.discard(None)
+
+        def matches(app):
+            label = app["name"].casefold()
+            package = (app["package_name"] or "").casefold()
+            return ((term in label or term in package) and name_filter in label and package_filter in package
+                    and (location is ALL_APPS or app["folder"] == location))
+
+        self.visible_apps = sorted((app for app in apps if matches(app)),
+                                   key=lambda app: (app[self.sort_field] or "").casefold(),
+                                   reverse=self.sort_descending)
         self.detail_title.set(f"{name}（{len(self.visible_apps)}）")
         self.app_table.delete(*self.app_table.get_children())
+        selected_rows = []
         for index, app in enumerate(self.visible_apps):
             package = app["package_name"]
             icon = self.load_app_icon(package)
@@ -324,6 +397,10 @@ class Launcher:
             self.app_table.insert("", "end", iid=str(index), text=app["name"],
                                   values=(package or "待核實", app["folder"] or "抽屜"),
                                   tags=("even",) if index % 2 else (), **row)
+            if package in selected_packages:
+                selected_rows.append(str(index))
+        if selected_rows:
+            self.app_table.selection_set(selected_rows)
 
     def load_app_icon(self, package):
         if package not in self.app_icons:
