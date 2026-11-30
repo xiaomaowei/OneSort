@@ -11,6 +11,7 @@ from threading import Thread
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
+from modules.app_icons import icon_path
 from modules.manual_plan import (draft_path, edited, layout_rows, make_manual_plan, new_draft,
                                  plan_digest, preview_text, save_snapshot, validate_name)
 
@@ -55,6 +56,7 @@ class Launcher:
         self.stale = False
         self.sync_pending = False
         self.editor_controls = []
+        self.app_icons = {}
         self.query = tk.StringVar()
         self.notice = tk.StringVar(value="就緒")
         self.summary = tk.StringVar()
@@ -85,7 +87,7 @@ class Launcher:
                   foreground=[("disabled", WHITE), ("active", WHITE)])
         style.configure("TNotebook", borderwidth=0, tabmargins=(0, 1, 0, 0))
         style.configure("TNotebook.Tab", padding=(17, 9))
-        style.configure("Treeview", background=WHITE, fieldbackground=WHITE, rowheight=31)
+        style.configure("Treeview", background=WHITE, fieldbackground=WHITE, rowheight=34)
         style.configure("Treeview.Heading", font=(FONT, 10, "bold"), background="#e6edf7")
         style.map("Treeview", background=[("selected", ACCENT)], foreground=[("selected", WHITE)])
         style.configure("Surface.TFrame", background=WHITE)
@@ -190,9 +192,11 @@ class Launcher:
         right = ttk.Frame(self.layout_tab, style="Surface.TFrame")
         right.grid(row=2, column=1, sticky="nsew")
         self.app_table = self.table(right, (
-            ("name", "App 名稱", 220, True), ("package", "套件名稱", 210, True),
+            ("package", "套件名稱", 210, True),
             ("folder", "所在資料夾", 102, False)))
-        self.app_table.configure(selectmode="extended")
+        self.app_table.configure(show="tree headings", selectmode="extended")
+        self.app_table.heading("#0", text="App 名稱", anchor="w")
+        self.app_table.column("#0", width=220, minwidth=155, stretch=True)
 
     def build_preview(self):
         top = ttk.Frame(self.preview_tab, style="Surface.TFrame")
@@ -240,6 +244,7 @@ class Launcher:
             self.last_record.set(f"手機紀錄　{timestamp(self.layout_data.get('recorded_at'))}")
         else:
             self.last_record.set("尚無手機紀錄")
+        self.app_icons.clear()
         self.render_draft()
 
     def selected_folder(self):
@@ -310,10 +315,27 @@ class Launcher:
         term = self.query.get().strip().casefold()
         self.visible_apps = [app for app in apps if not term or term in app["name"].casefold()
                              or term in (app["package_name"] or "").casefold()]
-        rows = [(app["name"], app["package_name"] or "待核實", app["folder"] or "抽屜")
-                for app in self.visible_apps]
         self.detail_title.set(f"{name}（{len(self.visible_apps)}）")
-        self.fill(self.app_table, rows)
+        self.app_table.delete(*self.app_table.get_children())
+        for index, app in enumerate(self.visible_apps):
+            package = app["package_name"]
+            icon = self.load_app_icon(package)
+            row = {"image": icon} if icon else {}
+            self.app_table.insert("", "end", iid=str(index), text=app["name"],
+                                  values=(package or "待核實", app["folder"] or "抽屜"),
+                                  tags=("even",) if index % 2 else (), **row)
+
+    def load_app_icon(self, package):
+        if package not in self.app_icons:
+            path = icon_path(ROOT, package)
+            icon = None
+            if path and path.is_file():
+                try:
+                    icon = tk.PhotoImage(master=self.window, file=str(path))
+                except tk.TclError:
+                    pass
+            self.app_icons[package] = icon
+        return self.app_icons[package]
 
     def save_draft(self, folder):
         try:

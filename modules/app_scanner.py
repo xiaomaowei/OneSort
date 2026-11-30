@@ -1,6 +1,7 @@
 from datetime import datetime
 import json
 
+from modules.app_icon_capture import build_icon_cache
 from modules.app_identity import inspect_version, match_version, package_versions
 from modules.oneui_controller import OneUI, bounds, nodes, unique
 from modules.package_metadata import launcher_metadata, resolve_icons
@@ -21,10 +22,13 @@ def complete_inventory(root, snapshot, metadata, ui=None):
         except RuntimeError as exc:
             print(f"停止核對歧義圖示：{exc}", flush=True)
     path = root / "data" / "apps_inventory.json"
-    write_json(path, {key: value for key, value in snapshot.items() if key != "icons"} |
-               {"launcher_activity_count": len(metadata), "apps": rows})
+    inventory = {key: value for key, value in snapshot.items() if key != "icons"} | {
+        "launcher_activity_count": len(metadata), "apps": rows,
+    }
+    write_json(path, inventory)
     identified = sum(bool(row["package_name"]) for row in rows)
     print(f"{identified}/{len(rows)} 個圖示已比對 Launcher Activity · {path}", flush=True)
+    return inventory
 
 
 def page_position(indicator):
@@ -211,7 +215,7 @@ def folder_position(container):
     return page_position(indicators[0]) if indicators else (1, 1)
 
 
-def scan_folder(ui, page, index, folder_icon):
+def scan_folder(ui, page, index, folder_icon, include_screenshot=False):
     name = unique(folder_icon, "folder_icon_view").attrib["text"]
     ui.click(folder_icon)
     tree = ui.wait(f"開啟資料夾 {name}",
@@ -235,7 +239,8 @@ def scan_folder(ui, page, index, folder_icon):
         if folder_page > current:
             tree = navigate(folder_page)
             current = folder_page
-        ui.save(tree, f"drawer-{page:02d}-folder-{index:02d}-{folder_page:02d}")
+        ui.save(tree, f"drawer-{page:02d}-folder-{index:02d}-{folder_page:02d}",
+                png=include_screenshot)
         apps.extend(read_apps(unique(tree, "open_folder_cell_layout"), page, name, folder_page))
     ui.device.press("back")
     ui.wait(f"返回應用程式第 {page} 頁", lambda snap: (drawer_position(snap) or (0,))[0] == page)
@@ -244,7 +249,7 @@ def scan_folder(ui, page, index, folder_icon):
                   "app_count": len(apps)}
 
 
-def scan_drawer(ui):
+def scan_drawer(ui, include_folder_screenshots=False):
     timestamp = datetime.now().astimezone()
     tree = ui.open_drawer()
     _, count = drawer_position(tree)
@@ -259,7 +264,7 @@ def scan_drawer(ui):
         grid = drawer_grid(tree)
         apps.extend(read_apps(grid, page))
         for index, folder_icon in enumerate(nodes(grid, "folder_icon_container"), 1):
-            members, folder = scan_folder(ui, page, index, folder_icon)
+            members, folder = scan_folder(ui, page, index, folder_icon, include_folder_screenshots)
             apps.extend(members)
             folders.append(folder)
     if ui.adb.shell("cmd", "device_state", "state") != ui.fold:
@@ -271,10 +276,11 @@ def scan_drawer(ui):
 def scan(adb, root):
     timestamp = datetime.now().astimezone()
     ui = OneUI(adb, root / "screenshots" / "scan" / timestamp.strftime("%Y%m%d-%H%M%S"))
-    snapshot = scan_drawer(ui)
+    snapshot = scan_drawer(ui, include_folder_screenshots=True)
     output = root / "data" / "drawer_snapshot.json"
     write_json(output, snapshot)
     print(f"{len(snapshot['icons'])} 個圖示，{len(snapshot['folders'])} 個資料夾 · {output}", flush=True)
     metadata = launcher_metadata(adb)
     write_json(root / "data" / "launcher_metadata.json", metadata)
-    complete_inventory(root, snapshot, metadata, ui)
+    inventory = complete_inventory(root, snapshot, metadata, ui)
+    print(f"已更新 {build_icon_cache(root, inventory, drawer_grid)} 個 App 圖示", flush=True)
