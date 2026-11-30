@@ -215,13 +215,26 @@ def folder_position(container):
     return page_position(indicators[0]) if indicators else (1, 1)
 
 
+def active_folder_grid(tree):
+    views = nodes(tree, "folder_fr_view")
+    if len(views) != 1:
+        return None
+    left, _, right, _ = bounds(views[0])
+    layouts = []
+    for grid in nodes(views[0], "open_folder_cell_layout"):
+        start, _, end, _ = bounds(grid)
+        if min(right, end) - max(left, start) >= (right - left) * .85:
+            layouts.append(grid)
+    return layouts[0] if len(layouts) == 1 else None
+
+
 def scan_folder(ui, page, index, folder_icon, include_screenshot=False):
     name = unique(folder_icon, "folder_icon_view").attrib["text"]
     ui.click(folder_icon)
     tree = ui.wait(f"開啟資料夾 {name}",
                    lambda snap: len(nodes(snap, "folder_title")) == 1 and
                    unique(snap, "folder_title").get("text") == name and
-                   nodes(snap, "open_folder_cell_layout"))
+                   active_folder_grid(snap) is not None)
     folder = unique(tree, "folder_container")
     current, count = folder_position(folder)
     def navigate(target):
@@ -229,7 +242,8 @@ def scan_folder(ui, page, index, folder_icon, include_screenshot=False):
         ui.swipe_page(viewport, target - current)
         return ui.wait(f"資料夾 {name} 第 {target} 頁",
                        lambda snap: len(nodes(snap, "folder_container")) == 1 and
-                       folder_position(unique(snap, "folder_container")) == (target, count))
+                       folder_position(unique(snap, "folder_container")) == (target, count)
+                       and active_folder_grid(snap) is not None)
 
     while current > 1:
         tree = navigate(current - 1)
@@ -241,7 +255,7 @@ def scan_folder(ui, page, index, folder_icon, include_screenshot=False):
             current = folder_page
         ui.save(tree, f"drawer-{page:02d}-folder-{index:02d}-{folder_page:02d}",
                 png=include_screenshot)
-        apps.extend(read_apps(unique(tree, "open_folder_cell_layout"), page, name, folder_page))
+        apps.extend(read_apps(active_folder_grid(tree), page, name, folder_page))
     ui.device.press("back")
     ui.wait(f"返回應用程式第 {page} 頁", lambda snap: (drawer_position(snap) or (0,))[0] == page)
     print(f"  {name} · {len(apps)} 個圖示 · {count} 頁", flush=True)
