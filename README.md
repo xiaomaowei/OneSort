@@ -3,6 +3,8 @@
 **v0.1.0** · 手動分類與手機同步
 
 在 Windows 編輯 App 分類、儲存草稿，並透過 USB ADB 將確認的配置同步到 Samsung One UI Home 的應用程式畫面。CLI 也支援依 Google Play 台灣商店類別產生分類預覽。
+<img width="1920" height="1032" alt="image" src="https://github.com/user-attachments/assets/4b85a45f-9e6a-485e-920c-360cf544b596" />
+
 
 ## Windows 啟動器
 
