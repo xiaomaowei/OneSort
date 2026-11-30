@@ -1,12 +1,16 @@
 # OneSort
 
-透過 USB ADB 掃描 Samsung One UI Home 的應用程式畫面，依 Google Play 台灣商店的主要類別產生繁體中文資料夾預覽。
+**v0.1.0** · 手動分類與手機同步
+
+在 Windows 編輯 App 分類、儲存草稿，並透過 USB ADB 將確認的配置同步到 Samsung One UI Home 的應用程式畫面。CLI 也支援依 Google Play 台灣商店類別產生分類預覽。
 
 ## Windows 啟動器
 
-在專案根目錄雙擊 `OneSort.exe`。視窗直接讀取本機資料夾紀錄，可搜尋 App 名稱或套件名稱。重掃手機、產生分類預覽、實機驗證與整理可從工具列操作，執行進度會顯示在「執行紀錄」。
+在專案根目錄雙擊 `OneSort.exe`。在「手動分類」可新增或改名資料夾，使用 Ctrl／Shift 多選 App，將 App 移到資料夾或抽屜。草稿會自動儲存在本機，可以離線編輯。
 
-查看本機紀錄與預覽時可離線。手機操作沿用專案的 `.venv` 和 Android SDK，請將啟動器留在專案根目錄。
+按「同步到手機」會先開啟預覽，確認後才操作 One UI Home。最終只有一個 App 的資料夾會讓該 App 散置於抽屜。預覽會列出須解散並重建的資料夾。同步確認成員的歸屬，排序、資料夾色彩與抽屜頁面位置由 One UI 決定。
+
+執行進度會顯示在「執行紀錄」。中斷時使用「接續同步」。若曾從手機手動改變配置或安裝 App，先按「重掃手機」更新本機紀錄，必要時以新紀錄重開草稿。手機操作沿用專案的 `.venv` 和 Android SDK，請將啟動器留在專案根目錄。
 
 若取得的是原始碼，可在設定好下節的 Python 環境後建立啟動器。
 
@@ -41,6 +45,7 @@ py -3.13 -m venv .venv
 - `data/app_categories.json` 保存每個圖示的類別、來源、商店連結及建議動作。
 - `data/classification_preview.md` 供確認分類與搬移方案。
 - `data/folder_layout.json` 保存資料夾、App、套件名稱、散置 App 及紀錄時間。
+- `data/manual_draft.json` 保存離線編輯的手動草稿，`data/manual_checkpoint.json` 保存同步進度。
 - `screenshots/scan/` 保存每頁截圖與 UI 階層，資料夾內容保存為 UI 階層。
 
 ## 單一分類實機測試

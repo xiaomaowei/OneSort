@@ -9,7 +9,10 @@ import subprocess
 import sys
 from threading import Thread
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
+
+from modules.manual_plan import (draft_path, edited, layout_rows, make_manual_plan, new_draft,
+                                 plan_digest, preview_text, save_snapshot, validate_name)
 
 
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
@@ -20,6 +23,7 @@ MUTED = "#485972"
 SURFACE = "#f0f4f9"
 WHITE = "#ffffff"
 ACCENT = "#1846ab"
+ALL_APPS = object()
 
 
 def read_json(name):
@@ -47,8 +51,10 @@ class Launcher:
         self.running = False
         self.controls = []
         self.layout_data = {}
-        self.plan = {}
-        self.folders = {}
+        self.draft = {}
+        self.stale = False
+        self.sync_pending = False
+        self.editor_controls = []
         self.query = tk.StringVar()
         self.notice = tk.StringVar(value="就緒")
         self.summary = tk.StringVar()
@@ -99,36 +105,29 @@ class Launcher:
 
         toolbar = ttk.Frame(self.window, padding=(20, 14, 20, 12))
         toolbar.pack(fill="x")
-        self.button(toolbar, "重掃手機", lambda: self.run("重掃手機", "scan"), "Primary.TButton")
-        self.classify_button = self.button(toolbar, "產生分類預覽",
-                                           lambda: self.run("產生分類預覽", "classify"))
-        self.button(toolbar, "實機驗證", lambda: self.run("實機驗證", "verify", "--full"))
-        self.action_menu = tk.Menu(self.window, tearoff=False, font=(FONT, 10))
-        self.action_menu.add_command(label="整理單一分類…", command=self.choose_category)
-        self.action_menu.add_command(label="執行全量整理…", command=self.apply_all)
-        self.action_menu.add_command(label="從中斷位置繼續…", command=self.resume)
-        organize = ttk.Menubutton(toolbar, text="整理手機", menu=self.action_menu, padding=(14, 8))
-        organize.pack(side="left")
-        self.controls.append(organize)
+        self.preview_button = self.button(toolbar, "同步到手機…", self.review_sync, "Primary.TButton")
+        self.scan_button = self.button(toolbar, "重掃手機", lambda: self.run("重掃手機", "scan"))
+        self.resume_button = self.button(toolbar, "接續同步…", self.resume)
+        self.reset_button = self.button(toolbar, "以手機紀錄重開草稿…", self.reset_draft)
         ttk.Label(toolbar, textvariable=self.summary, foreground=MUTED).pack(side="right")
+
+        footer = ttk.Frame(self.window, padding=(20, 8))
+        footer.pack(side="bottom", fill="x")
+        ttk.Label(footer, textvariable=self.notice).pack(side="left")
+        self.progress = ttk.Progressbar(footer, mode="indeterminate", length=135)
+        self.progress.pack(side="right")
 
         self.tabs = ttk.Notebook(self.window)
         self.tabs.pack(fill="both", expand=True, padx=20)
         self.layout_tab = ttk.Frame(self.tabs, padding=12, style="Surface.TFrame")
         self.preview_tab = ttk.Frame(self.tabs, padding=12, style="Surface.TFrame")
         self.log_tab = ttk.Frame(self.tabs, padding=12, style="Surface.TFrame")
-        self.tabs.add(self.layout_tab, text="資料夾清單")
-        self.tabs.add(self.preview_tab, text="分類預覽")
+        self.tabs.add(self.layout_tab, text="手動分類")
+        self.tabs.add(self.preview_tab, text="同步預覽")
         self.tabs.add(self.log_tab, text="執行紀錄")
         self.build_layout()
         self.build_preview()
         self.build_log()
-
-        footer = ttk.Frame(self.window, padding=(20, 8))
-        footer.pack(fill="x")
-        ttk.Label(footer, textvariable=self.notice).pack(side="left")
-        self.progress = ttk.Progressbar(footer, mode="indeterminate", length=135)
-        self.progress.pack(side="right")
 
     def button(self, container, text, action, style="TButton"):
         button = ttk.Button(container, text=text, command=action, style=style)
@@ -155,11 +154,17 @@ class Launcher:
 
     def build_layout(self):
         self.layout_tab.columnconfigure(1, weight=1)
-        self.layout_tab.rowconfigure(1, weight=1)
+        self.layout_tab.rowconfigure(2, weight=1)
         ttk.Label(self.layout_tab, text="資料夾", style="Surface.TLabel",
                   font=(FONT, 11, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 9))
+        folder_actions = ttk.Frame(self.layout_tab, style="Surface.TFrame")
+        folder_actions.grid(row=1, column=0, sticky="w", pady=(0, 8))
+        self.editor_controls.extend([
+            self.button(folder_actions, "新增資料夾", self.create_folder),
+            self.button(folder_actions, "改名", self.rename_selected),
+        ])
         left = ttk.Frame(self.layout_tab, style="Surface.TFrame")
-        left.grid(row=1, column=0, sticky="nsew", padx=(0, 14))
+        left.grid(row=2, column=0, sticky="nsew", padx=(0, 14))
         self.folder_table = self.table(left, (
             ("folder", "名稱", 170, False), ("count", "App", 55, False)))
         self.folder_table.bind("<<TreeviewSelect>>", self.refresh_apps)
@@ -174,23 +179,35 @@ class Launcher:
         self.query.trace_add("write", self.refresh_apps)
         self.window.bind("<Control-f>", lambda _event: (self.tabs.select(self.layout_tab),
                                                        search.focus_set(), search.selection_range(0, "end")))
+        app_actions = ttk.Frame(self.layout_tab, style="Surface.TFrame")
+        app_actions.grid(row=1, column=1, sticky="w", pady=(0, 8))
+        self.editor_controls.extend([
+            self.button(app_actions, "移到資料夾…", self.choose_move),
+            self.button(app_actions, "移到抽屜", lambda: self.move_selected(None)),
+        ])
+        ttk.Label(app_actions, text="Ctrl／Shift 多選", style="Surface.TLabel",
+                  foreground=MUTED).pack(side="left", padx=4)
         right = ttk.Frame(self.layout_tab, style="Surface.TFrame")
-        right.grid(row=1, column=1, sticky="nsew")
+        right.grid(row=2, column=1, sticky="nsew")
         self.app_table = self.table(right, (
             ("name", "App 名稱", 220, True), ("package", "套件名稱", 210, True),
             ("folder", "所在資料夾", 102, False)))
+        self.app_table.configure(selectmode="extended")
 
     def build_preview(self):
         top = ttk.Frame(self.preview_tab, style="Surface.TFrame")
         top.pack(fill="x", pady=(0, 10))
         ttk.Label(top, textvariable=self.preview_summary, style="Surface.TLabel").pack(side="left")
-        ttk.Button(top, text="開啟完整預覽", command=self.open_preview).pack(side="right")
-        panel = ttk.Frame(self.preview_tab, style="Surface.TFrame")
-        panel.pack(fill="both", expand=True)
-        self.preview_table = self.table(panel, (
-            ("category", "Google Play 類別", 145, True), ("name", "App 名稱", 200, True),
-            ("origin", "原位置", 105, False), ("action", "預計動作", 166, True),
-            ("source", "來源", 100, False)))
+        self.commit_button = ttk.Button(top, text="確認同步…", command=self.confirm_sync,
+                                        style="Primary.TButton")
+        self.commit_button.pack(side="right")
+        self.controls.append(self.commit_button)
+        self.preview = tk.Text(self.preview_tab, wrap="word", font=(FONT, 10), background="#f7f9fc",
+                               foreground=INK, relief="flat", padx=12, pady=10, state="disabled")
+        bar = ttk.Scrollbar(self.preview_tab, orient="vertical", command=self.preview.yview)
+        self.preview.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.preview.pack(side="left", fill="both", expand=True)
 
     def build_log(self):
         text = tk.Text(self.log_tab, wrap="word", font=(FONT, 10), background="#f7f9fc",
@@ -210,109 +227,201 @@ class Launcher:
     def refresh(self):
         try:
             self.layout_data = read_json("folder_layout.json")
-            self.plan = read_json("app_categories.json")
-            checkpoint = read_json("bulk_checkpoint.json")
+            saved = read_json("manual_draft.json")
+            checkpoint = read_json("manual_checkpoint.json")
+            self.sync_pending = checkpoint.get("status") == "running"
+            self.draft = saved if saved and edited(saved) else (
+                new_draft(self.layout_data) if self.layout_data.get("app_count") else {})
+            self.stale = bool(self.draft and self.draft["base"] != layout_rows(self.layout_data))
         except (ValueError, OSError) as exc:
             self.notice.set(f"無法讀取本機紀錄 · {exc}")
             return
-        data = self.layout_data
-        folders = data.get("folders", {})
-        loose = data.get("ungrouped_apps", [])
-        total = data.get("app_count")
-        self.summary.set(f"{total} 個 App　·　{len(folders)} 個資料夾" if total is not None else "尚未掃描手機")
-        self.last_record.set(f"本機紀錄　{timestamp(data.get('recorded_at'))}"
-                             if data else "本機紀錄尚未建立")
-        self.folders = {name: [(app, name) for app in apps] for name, apps in folders.items()}
-        self.folders[None] = [(app, "散置") for app in loose]
-        all_apps = sorted((item for apps in self.folders.values() for item in apps),
-                          key=lambda item: item[0]["name"].casefold())
-        self.folder_groups = [("所有 App", all_apps), *[(name, self.folders[name]) for name in folders],
-                              ("散置 App", self.folders[None])]
-        current = self.folder_table.selection()
-        self.fill(self.folder_table, [(name, len(apps)) for name, apps in self.folder_groups])
-        selection = current[0] if current and int(current[0]) < len(self.folder_groups) else "0"
-        self.folder_table.selection_set(selection)
-        self.refresh_apps()
+        if self.layout_data:
+            self.last_record.set(f"手機紀錄　{timestamp(self.layout_data.get('recorded_at'))}")
+        else:
+            self.last_record.set("尚無手機紀錄")
+        self.render_draft()
 
-        source = {"play": "Google Play", "inferred": "推定", "pending": "待確認", "override": "自訂"}
-        entries = self.plan.get("apps", [])
-        self.preview_summary.set(f"{len(entries)} 個 App　·　{timestamp(self.plan.get('generated_at'))}"
-                                 if entries else "先掃描手機，再產生分類預覽")
-        self.fill(self.preview_table, [
-            (row["category"] or "待確認", row["name"], row["folder"] or "散置",
-             row["action"], source.get(row["category_source"], row["category_source"]))
-            for row in sorted(entries, key=lambda row: (row["category"] or "", row["name"].casefold()))
-        ])
-        waiting = checkpoint.get("status") == "running"
-        self.classify_button.state(["disabled"] if waiting else ["!disabled"])
-        self.action_menu.entryconfigure(0, state="disabled" if waiting or not entries else "normal")
-        self.action_menu.entryconfigure(1, state="disabled" if waiting or not entries else "normal")
-        self.action_menu.entryconfigure(2, state="normal" if waiting else "disabled")
-        self.notice.set(data.get("status", "就緒 · 掃描需要 USB ADB 連線"))
+    def selected_folder(self):
+        chosen = self.folder_table.selection()
+        if not chosen or not getattr(self, "folder_groups", None):
+            return ALL_APPS
+        return self.folder_groups[int(chosen[0])][0]
+
+    def render_draft(self, selected=ALL_APPS):
+        rows = self.draft.get("base", [])
+        groups = {name: [] for name in sorted(self.draft.get("folders", []))}
+        groups[None] = []
+        all_apps = []
+        for app in sorted(rows, key=lambda row: row["name"].casefold()):
+            folder = self.draft["assignments"].get(app["package_name"], app["folder"])
+            draft_row = app | {"folder": folder}
+            groups[folder].append(draft_row)
+            all_apps.append(draft_row)
+        self.folder_groups = [(ALL_APPS, "所有 App", all_apps)]
+        self.folder_groups.extend((folder, folder, apps) for folder, apps in groups.items() if folder)
+        self.folder_groups.append((None, "散置 App", groups[None]))
+        self.fill(self.folder_table, [(label, len(apps)) for _, label, apps in self.folder_groups])
+        current = next((index for index, (key, _, _) in enumerate(self.folder_groups) if key == selected), 0)
+        self.folder_table.selection_set(str(current))
+        self.refresh_apps()
+        self.summary.set(f"{len(rows)} 個 App　·　{len(groups) - 1} 個草稿資料夾")
+        self.render_preview()
+        self.scan_button.state(["disabled"] if self.sync_pending else ["!disabled"])
+        self.resume_button.state(["!disabled"] if self.sync_pending else ["disabled"])
+        self.preview_button.state(["!disabled"] if rows and not self.sync_pending else ["disabled"])
+        self.reset_button.state(["!disabled"] if self.draft and not self.sync_pending and edited(self.draft)
+                                else ["disabled"])
+        for control in self.editor_controls:
+            control.state(["!disabled"] if self.draft and not self.sync_pending else ["disabled"])
+        status = ("同步尚未完成，可從 Checkpoint 接續" if self.sync_pending else
+                  "手機紀錄已更新，請先核對草稿起點" if self.stale else
+                  "草稿已儲存於電腦" if self.draft and edited(self.draft) else
+                  "草稿與手機紀錄一致" if rows else "請先連接手機並重掃")
+        self.notice.set(status)
+
+    def render_preview(self):
+        self.displayed_plan = None
+        if self.sync_pending:
+            content = "有一項手動同步尚待完成。請使用「接續同步」。"
+        elif self.stale:
+            content = "手機紀錄已在草稿建立後更新。請以新紀錄重新開啟草稿。"
+        elif not self.draft:
+            content = "連接手機並重掃後，就能開始手動分類。"
+        else:
+            try:
+                self.displayed_plan = make_manual_plan(self.draft)
+                content = preview_text(self.displayed_plan)
+            except RuntimeError as exc:
+                content = str(exc)
+        self.preview_summary.set("核對搬移明細，再確認同步")
+        self.preview.configure(state="normal")
+        self.preview.delete("1.0", "end")
+        self.preview.insert("1.0", content)
+        self.preview.configure(state="disabled")
+        self.commit_button.state(["!disabled"] if self.displayed_plan and edited(self.draft)
+                                 else ["disabled"])
 
     def refresh_apps(self, *_):
         chosen = self.folder_table.selection()
         if not chosen or not getattr(self, "folder_groups", None):
             return
-        name, apps = self.folder_groups[int(chosen[0])]
+        _, name, apps = self.folder_groups[int(chosen[0])]
         term = self.query.get().strip().casefold()
-        rows = [(app["name"], app["package_name"] or "待核實", folder) for app, folder in apps
-                if not term or term in app["name"].casefold() or term in (app["package_name"] or "").casefold()]
-        self.detail_title.set(f"{name}（{len(rows)}）")
+        self.visible_apps = [app for app in apps if not term or term in app["name"].casefold()
+                             or term in (app["package_name"] or "").casefold()]
+        rows = [(app["name"], app["package_name"] or "待核實", app["folder"] or "抽屜")
+                for app in self.visible_apps]
+        self.detail_title.set(f"{name}（{len(self.visible_apps)}）")
         self.fill(self.app_table, rows)
 
-    def open_preview(self):
-        path = DATA / "classification_preview.md"
+    def save_draft(self, folder):
         try:
-            os.startfile(path)
-        except OSError:
-            messagebox.showinfo("尚無預覽", "請先產生分類預覽。", parent=self.window)
+            save_snapshot(draft_path(ROOT), self.draft)
+        except OSError as exc:
+            messagebox.showerror("草稿儲存失敗", str(exc), parent=self.window)
+            self.refresh()
+            return
+        self.render_draft(folder)
 
-    def apply_all(self):
-        if messagebox.askyesno("確認全量整理", "請先核對分類預覽。全量整理會搬移 App，並可能重新命名或解散既有資料夾。現在開始嗎？",
-                               default="no", parent=self.window):
-            self.run("全量整理", "apply", "--all", "--yes")
+    def ask_folder_name(self, title, previous=None):
+        name = simpledialog.askstring(title, "資料夾名稱", initialvalue=previous or "", parent=self.window)
+        if name is None:
+            return None
+        try:
+            return validate_name(name, self.draft["folders"], previous)
+        except RuntimeError as exc:
+            messagebox.showinfo(title, str(exc), parent=self.window)
+            return None
 
-    def resume(self):
-        if messagebox.askyesno("繼續整理", "要依目前的 Checkpoint 接續未完成的手機整理嗎？",
-                               default="no", parent=self.window):
-            self.run("接續整理", "resume")
+    def create_folder(self):
+        name = self.ask_folder_name("新增資料夾")
+        if name:
+            self.draft["folders"].append(name)
+            self.save_draft(name)
 
-    def choose_category(self):
-        groups = {}
-        for row in self.plan.get("apps", []):
-            if row["category"]:
-                groups.setdefault(row["category"], []).append(row)
-        choices = sorted(name for name, rows in groups.items()
-                         if 2 <= len(rows) <= 3 and all(row["package_name"] and row["folder"] in (None, name)
-                                                        for row in rows))
-        if not choices:
-            messagebox.showinfo("單一分類", "目前沒有適合單獨測試的分類。", parent=self.window)
+    def rename_selected(self):
+        source = self.selected_folder()
+        if not isinstance(source, str):
+            messagebox.showinfo("改名", "先選取要改名的資料夾。", parent=self.window)
+            return
+        name = self.ask_folder_name("資料夾改名", source)
+        if name and name != source:
+            self.draft["folders"].remove(source)
+            self.draft["folders"].append(name)
+            for package, folder in self.draft["assignments"].items():
+                if folder == source:
+                    self.draft["assignments"][package] = name
+            self.save_draft(name)
+
+    def selected_apps(self):
+        selected = [self.visible_apps[int(index)] for index in self.app_table.selection()]
+        if not selected:
+            messagebox.showinfo("批次移動", "先選取至少一個 App。", parent=self.window)
+        elif any(not row["package_name"] for row in selected):
+            messagebox.showinfo("批次移動", "選取項目包含套件未核實的 App，請先重掃手機。", parent=self.window)
+            return []
+        return selected
+
+    def move_selected(self, folder, selection=None):
+        selected = self.selected_apps() if selection is None else selection
+        if selected:
+            for row in selected:
+                self.draft["assignments"][row["package_name"]] = folder
+            self.save_draft(self.selected_folder())
+
+    def choose_move(self):
+        selected = self.selected_apps()
+        if not selected:
+            return
+        if not self.draft["folders"]:
+            messagebox.showinfo("批次移動", "請先新增目的資料夾。", parent=self.window)
             return
         dialog = tk.Toplevel(self.window)
-        dialog.title("整理單一分類")
+        dialog.title("移到資料夾")
         dialog.resizable(False, False)
         dialog.transient(self.window)
         dialog.grab_set()
         content = ttk.Frame(dialog, padding=20)
         content.pack(fill="both", expand=True)
-        ttk.Label(content, text="選擇要在手機上整理的分類").pack(anchor="w")
-        select = ttk.Combobox(content, values=choices, state="readonly", width=30)
-        select.pack(fill="x", pady=(8, 10))
-        select.current(0)
-        select.focus_set()
+        ttk.Label(content, text=f"將 {len(selected)} 個 App 移到").pack(anchor="w")
+        choice = ttk.Combobox(content, values=sorted(self.draft["folders"]), state="readonly", width=28)
+        choice.pack(fill="x", pady=(8, 12))
+        choice.current(0)
+        choice.focus_set()
 
         def accept():
-            category = select.get()
-            apps = "\n".join(row["name"] for row in groups[category])
-            if messagebox.askyesno("確認單一分類", f"要整理「{category}」的 App 嗎？\n\n{apps}",
-                                   default="no", parent=dialog):
-                dialog.destroy()
-                self.run(f"整理 {category}", "apply", "--category", category, "--yes")
+            folder = choice.get()
+            dialog.destroy()
+            self.move_selected(folder, selected)
 
-        ttk.Button(content, text="確認整理…", command=accept).pack(side="right")
+        ttk.Button(content, text="移動到草稿", command=accept).pack(side="right")
         ttk.Button(content, text="取消", command=dialog.destroy).pack(side="right", padx=8)
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
+
+    def reset_draft(self):
+        if self.layout_data and messagebox.askyesno("重開草稿", "要放棄未同步修改，從最新的手機紀錄重新開始嗎？",
+                                                   default="no", parent=self.window):
+            self.draft = new_draft(self.layout_data)
+            self.stale = False
+            self.save_draft(ALL_APPS)
+
+    def review_sync(self):
+        self.render_preview()
+        self.tabs.select(self.preview_tab)
+
+    def confirm_sync(self):
+        plan = self.displayed_plan
+        if plan and edited(self.draft) and messagebox.askyesno(
+            "確認同步", f"要套用目前預覽嗎？共 {len(plan['moves'])} 個手機 App 位置會變更。",
+            default="no", parent=self.window
+        ):
+            self.run("同步到手機", "sync", "--approved", plan_digest(plan))
+
+    def resume(self):
+        if messagebox.askyesno("繼續整理", "要依目前的 Checkpoint 接續未完成的手機整理嗎？",
+                               default="no", parent=self.window):
+            self.run("接續同步", "sync", "--resume")
 
     def run(self, title, *args):
         if self.running:

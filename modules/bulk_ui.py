@@ -177,7 +177,7 @@ def select_in_picker(ui, tree, apps, fingerprints):
 
 
 def create_from_seed(ui, members, pages, source, remember):
-    names = {app["name"] for app, _ in members}
+    names = Counter(app["name"] for app, _ in members)
     (first, page), (second, other_page) = members
     if source:
         tree = open_folder(ui, source, page, pages)
@@ -191,8 +191,9 @@ def create_from_seed(ui, members, pages, source, remember):
 
     def item(tree, app, suffix=None):
         label = app["name"]
-        matches = [icon for icon in nodes(scope(tree), "icon_container")
-                   if unique(icon, "icon").get("text") == label
+        matches = [(position, icon) for position, icon in enumerate(nodes(scope(tree), "icon_container"), 1)
+                   if (not app.get("selection_position") or app["selection_position"] == position)
+                   and unique(icon, "icon").get("text") == label
                    and (suffix is None or icon.get("content-desc", "").endswith(suffix))]
         if len(matches) != 1:
             raise RuntimeError(f"種子圖示無法唯一辨識：{label}")
@@ -200,7 +201,8 @@ def create_from_seed(ui, members, pages, source, remember):
 
     def selected(tree):
         return {
-            unique(n, "icon").attrib["text"] for n in nodes(scope(tree), "icon_container")
+            (index, unique(n, "icon").attrib["text"])
+            for index, n in enumerate(nodes(scope(tree), "icon_container"), 1)
             if n.get("content-desc", "").endswith("、 已選擇")
         }
 
@@ -208,22 +210,26 @@ def create_from_seed(ui, members, pages, source, remember):
         return [n for n in nodes(tree, "global_option_item")
                 if n.get("content-desc") == "選擇, 按鈕"]
 
-    ui.long_click(item(tree, first))
+    first_position, first_icon = item(tree, first)
+    first_key = (first_position, first["name"])
+    ui.long_click(first_icon)
     menu = ui.wait("種子長按選單", lambda s: len(choose(s)) == 1)
     ui.click(choose(menu)[0])
     tree = ui.wait("第一個種子已選取", lambda s: nodes(s, "multi_select_panel")
-                   and selected(s) == {first["name"]})
+                   and selected(s) == {first_key})
     if other_page != page:
         tree = go_to_page(ui, tree, other_page, pages)
         if selected(tree):
             raise RuntimeError("第二頁已有未預期的多選項目")
-    ui.click(item(tree, second, "、 未選擇"))
-    expected = names if other_page == page else {second["name"]}
+    second_position, second_icon = item(tree, second, "、 未選擇")
+    second_key = (second_position, second["name"])
+    ui.click(second_icon)
+    expected = {first_key, second_key} if other_page == page else {second_key}
     tree = ui.wait("第二個種子已選取", lambda s: nodes(s, "multi_select_panel")
                    and selected(s) == expected)
     if other_page != page:
         tree = go_to_page(ui, tree, page, pages)
-        if selected(tree) != {first["name"]}:
+        if selected(tree) != {first_key}:
             raise RuntimeError("換頁後第一個種子未保留")
     button = unique(tree, "multi_select_create_folder_button")
     if "變暗" in unique(button, "multi_select_create_folder").get("content-desc", "") or (
@@ -232,5 +238,5 @@ def create_from_seed(ui, members, pages, source, remember):
         raise RuntimeError("建立資料夾按鈕未啟用")
     remember()
     ui.click(button)
-    return ui.wait("種子資料夾已開啟", lambda s: folder_members(s) == Counter(names)
+    return ui.wait("種子資料夾已開啟", lambda s: folder_members(s) == names
                    and not nodes(s, "multi_select_panel"))

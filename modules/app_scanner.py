@@ -90,14 +90,20 @@ def go_to_page(ui, tree, target, count):
                    if node.get("content-desc") == description and node.get("clickable") == "true"]
         if len(buttons) == 1:
             before = signature(tree, current)
-            ui.click(buttons[0])
             try:
+                ui.click(buttons[0])
                 return ui.wait(f"應用程式第 {target} 頁",
                                arrived(target, before), timeout=4)
             except RuntimeError:
                 tree = ui.read()
-                if drawer_position(tree) != (current, count):
+                actual = drawer_position(tree)
+                if not actual or actual[1] != count:
                     raise
+                current = actual[0]
+                if current == target:
+                    return ui.wait(f"應用程式第 {target} 頁格線", arrived(target, None))
+                if signature(tree, current) is None:
+                    tree = ui.wait(f"應用程式第 {current} 頁格線", arrived(current, None))
     while current != target:
         direction = 1 if target > current else -1
         next_page = current + direction
