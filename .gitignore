@@ -1,0 +1,5 @@
+/.venv/
+/screenshots/
+/data/
+/logs/
+__pycache__/
