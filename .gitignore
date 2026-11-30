@@ -2,4 +2,6 @@
 /screenshots/
 /data/
 /logs/
+/build/
+/OneSort.exe
 __pycache__/

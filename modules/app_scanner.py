@@ -38,26 +38,81 @@ def page_position(indicator):
 def drawer_position(tree):
     if not nodes(tree, "apps_screen") or nodes(tree, "folder_container"):
         return None
-    return page_position(unique(tree, "applist_page_indicator"))
+    indicator = unique(tree, "applist_page_indicator")
+    if len(indicator) == 0 and len(nodes(tree, "cell_layout")) == 1:
+        return 1, 1
+    return page_position(indicator)
 
 
 def drawer_grid(tree):
     left, _, right, _ = bounds(unique(tree, "apps_screen"))
-    grids = [grid for grid in nodes(tree, "cell_layout")
-             if bounds(grid)[2] - bounds(grid)[0] > (right - left) * .7]
+    grids = []
+    for grid in nodes(tree, "cell_layout"):
+        start, _, end, _ = bounds(grid)
+        if end - start > (right - left) * .7 and abs(start + end - left - right) < (right - left) * .15:
+            grids.append(grid)
     if len(grids) != 1:
         raise RuntimeError("無法辨識目前的應用程式格線")
     return grids[0]
 
 
 def go_to_page(ui, tree, target, count):
+    def signature(snap, page):
+        if drawer_position(snap) != (page, count):
+            return None
+        try:
+            grid = drawer_grid(snap)
+        except RuntimeError:
+            return None
+        return tuple((node.get("resource-id"), node.get("text"), node.get("bounds"))
+                     for node in grid.iter("node")
+                     if node.get("text") or node.get("resource-id", "").endswith("/cell_layout"))
+
+    def arrived(page, old):
+        previous = None
+
+        def ready(snap):
+            nonlocal previous
+            new = signature(snap, page)
+            stable = new is not None and new != old and new == previous
+            previous = new
+            return stable
+
+        return ready
+
     current, _ = drawer_position(tree)
+    if signature(tree, current) is None:
+        tree = ui.wait(f"應用程式第 {current} 頁格線", arrived(current, None))
+    if current != target:
+        description = f"頁面 {target} 為 {count}。  按鈕"
+        indicator = unique(tree, "applist_page_indicator")
+        buttons = [node for node in indicator.iter("node")
+                   if node.get("content-desc") == description and node.get("clickable") == "true"]
+        if len(buttons) == 1:
+            before = signature(tree, current)
+            ui.click(buttons[0])
+            try:
+                return ui.wait(f"應用程式第 {target} 頁",
+                               arrived(target, before), timeout=4)
+            except RuntimeError:
+                tree = ui.read()
+                if drawer_position(tree) != (current, count):
+                    raise
     while current != target:
         direction = 1 if target > current else -1
-        ui.swipe_page(drawer_grid(tree), direction)
-        current += direction
-        tree = ui.wait(f"應用程式第 {current} 頁",
-                       lambda snap: drawer_position(snap) == (current, count))
+        next_page = current + direction
+        for attempt in range(2):
+            before = signature(tree, current)
+            ui.swipe_page(drawer_grid(tree), direction)
+            try:
+                tree = ui.wait(f"應用程式第 {next_page} 頁",
+                               arrived(next_page, before), timeout=4)
+                break
+            except RuntimeError:
+                tree = ui.read()
+                if attempt == 1 or drawer_position(tree) != (current, count):
+                    raise
+        current = next_page
     return tree
 
 
@@ -183,26 +238,16 @@ def scan_folder(ui, page, index, folder_icon):
                   "app_count": len(apps)}
 
 
-def scan(adb, root):
+def scan_drawer(ui):
     timestamp = datetime.now().astimezone()
-    ui = OneUI(adb, root / "screenshots" / "scan" / timestamp.strftime("%Y%m%d-%H%M%S"))
     tree = ui.open_drawer()
-    current, count = drawer_position(tree)
+    _, count = drawer_position(tree)
 
-    def navigate(target):
-        ui.swipe_page(drawer_grid(tree), target - current)
-        return ui.wait(f"應用程式第 {target} 頁",
-                       lambda snap: drawer_position(snap) == (target, count))
-
-    while current > 1:
-        tree = navigate(current - 1)
-        current -= 1
+    tree = go_to_page(ui, tree, 1, count)
     apps = []
     folders = []
     for page in range(1, count + 1):
-        if page > current:
-            tree = navigate(page)
-            current = page
+        tree = go_to_page(ui, tree, page, count)
         print(f"應用程式第 {page}/{count} 頁", flush=True)
         ui.save(tree, f"drawer-{page:02d}", png=True)
         grid = drawer_grid(tree)
@@ -211,13 +256,19 @@ def scan(adb, root):
             members, folder = scan_folder(ui, page, index, folder_icon)
             apps.extend(members)
             folders.append(folder)
-    if adb.shell("cmd", "device_state", "state") != ui.fold:
+    if ui.adb.shell("cmd", "device_state", "state") != ui.fold:
         raise RuntimeError("掃描期間的裝置摺疊狀態不一致")
+    return {"scanned_at": timestamp.isoformat(), "evidence": str(ui.evidence),
+            "drawer_pages": count, "folders": folders, "icons": apps}
+
+
+def scan(adb, root):
+    timestamp = datetime.now().astimezone()
+    ui = OneUI(adb, root / "screenshots" / "scan" / timestamp.strftime("%Y%m%d-%H%M%S"))
+    snapshot = scan_drawer(ui)
     output = root / "data" / "drawer_snapshot.json"
-    snapshot = {"scanned_at": timestamp.isoformat(), "evidence": str(ui.evidence),
-                "drawer_pages": count, "folders": folders, "icons": apps}
     write_json(output, snapshot)
-    print(f"{len(apps)} 個圖示，{len(folders)} 個資料夾 · {output}", flush=True)
+    print(f"{len(snapshot['icons'])} 個圖示，{len(snapshot['folders'])} 個資料夾 · {output}", flush=True)
     metadata = launcher_metadata(adb)
     write_json(root / "data" / "launcher_metadata.json", metadata)
     complete_inventory(root, snapshot, metadata, ui)

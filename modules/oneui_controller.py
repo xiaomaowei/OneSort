@@ -63,9 +63,34 @@ class OneUI:
     def open_drawer(self):
         self.adb.shell("input", "keyevent", "KEYCODE_WAKEUP")
         tree = self.read()
-        if nodes(tree, "apps_screen") and not nodes(tree, "folder_container"):
+        if nodes(tree, "apps_picker_container"):
+            self.dismiss_keyboard()
+            tree = self.read()
+            for _ in range(2):
+                if not nodes(tree, "apps_picker_container"):
+                    break
+                before = len(nodes(tree, "search_src_text"))
+                self.device.press("back")
+                tree = self.wait("離開未提交的新增清單", lambda snap:
+                                 not nodes(snap, "apps_picker_container")
+                                 or len(nodes(snap, "search_src_text")) != before)
+            if nodes(tree, "apps_picker_container"):
+                raise RuntimeError("無法安全返回抽屜")
+        if nodes(tree, "multi_select_create_folder"):
+            raise RuntimeError("App Drawer 仍在多選模式，請先退出")
+        if nodes(tree, "apps_screen"):
+            if nodes(tree, "folder_container"):
+                self.dismiss_keyboard()
+                tree = self.read()
+                if nodes(tree, "apps_screen") and nodes(tree, "folder_container"):
+                    self.device.press("back")
+                return self.wait("關閉抽屜資料夾", lambda snap: nodes(snap, "apps_screen")
+                                 and not nodes(snap, "folder_container"))
             return tree
-        self.device.press("home")
+        if nodes(tree, "home_screen"):
+            self.dismiss_keyboard()
+        else:
+            self.device.press("home")
         home = self.wait("One UI 主畫面", lambda tree: nodes(tree, "home_screen")
                          and nodes(tree, "hotseat_container") and not nodes(tree, "apps_screen"))
         left, top, right, bottom = bounds(unique(home, "home_screen"))
@@ -73,6 +98,14 @@ class OneUI:
         height = bottom - top
         self.device.swipe(x, top + int(height * .83), x, top + int(height * .35), .34)
         return self.wait("應用程式畫面", lambda tree: nodes(tree, "apps_screen"))
+
+    def dismiss_keyboard(self):
+        def shown():
+            return "mInputShown=true" in self.adb.shell("dumpsys input_method | grep mInputShown")
+
+        if shown():
+            self.device.press("back")
+            self.wait("隱藏鍵盤", lambda tree: not shown())
 
     def click(self, node):
         rid = node.attrib["resource-id"]

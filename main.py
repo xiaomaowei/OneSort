@@ -6,7 +6,9 @@ import sys
 
 from modules.adb_manager import ADB
 from modules.app_scanner import scan
-from modules.classifier import classify
+from modules.bulk import apply_bulk, show_layout, verify_bulk, write_layout
+from modules.classifier import classify, load_json
+from modules.folder_manager import apply_pilot, pilot_plan, verify_pilot
 
 
 ROOT = Path(__file__).resolve().parent
@@ -20,14 +22,59 @@ def main():
     classifier = commands.add_parser("classify", help="依 Google Play 台灣商店主要類別規劃")
     classifier.add_argument("--refresh", action="store_true", help="重新讀取 Google Play 商店頁面")
     commands.add_parser("preview", help="顯示最新分類預覽")
+    commands.add_parser("layout", help="讀取本機資料夾紀錄")
+    apply = commands.add_parser("apply", help="整理單一分類或全量分類")
+    mode = apply.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--category")
+    mode.add_argument("--all", action="store_true")
+    apply.add_argument("--serial")
+    apply.add_argument("--dry-run", action="store_true")
+    apply.add_argument("--yes", action="store_true", help="確認在手機上建立指定資料夾")
+    verify = commands.add_parser("verify", help="對照 Checkpoint 重新掃描與驗證")
+    verify.add_argument("--serial")
+    verify.add_argument("--full", action="store_true", help="重新驗證整個抽屜")
+    resume = commands.add_parser("resume", help="從全量整理 Checkpoint 繼續")
+    resume.add_argument("--serial")
     args = parser.parse_args()
     try:
         if args.command == "scan":
             scan(ADB(args.serial), ROOT)
+            inventory = load_json(ROOT / "data" / "apps_inventory.json")
+            write_layout(ROOT, inventory["apps"], "完整抽屜掃描", inventory["evidence"])
         elif args.command == "classify":
             classify(ROOT, args.refresh)
         elif args.command == "preview":
             print((ROOT / "data" / "classification_preview.md").read_text(encoding="utf-8"))
+        elif args.command == "layout":
+            show_layout(ROOT)
+        elif args.command == "apply":
+            if args.all:
+                if args.dry_run:
+                    print((ROOT / "data" / "classification_preview.md").read_text(encoding="utf-8"))
+                elif args.yes or input("輸入 YES 確認全量整理：").strip() == "YES":
+                    apply_bulk(ADB(args.serial), ROOT)
+                return 0
+            targets = pilot_plan(ROOT, args.category)
+            print(f"分類 {args.category}：", flush=True)
+            for target in targets:
+                print(f"  {target['name']} · {target['package_name']}", flush=True)
+            if not args.dry_run:
+                if not args.yes and input("輸入 YES 確認實機操作：").strip() != "YES":
+                    print("已取消")
+                    return 0
+                apply_pilot(ADB(args.serial), ROOT, args.category, targets)
+        elif args.command == "verify":
+            if (ROOT / "data" / "bulk_checkpoint.json").exists():
+                if args.full:
+                    verify_bulk(ADB(args.serial), ROOT)
+                else:
+                    show_layout(ROOT)
+            else:
+                verify_pilot(ADB(args.serial), ROOT)
+        elif args.command == "resume":
+            if not (ROOT / "data" / "bulk_checkpoint.json").exists():
+                raise RuntimeError("找不到全量整理 Checkpoint")
+            apply_bulk(ADB(args.serial), ROOT)
     except (RuntimeError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         print(f"操作停止：{exc}", file=sys.stderr)
         return 1

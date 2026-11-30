@@ -2,6 +2,19 @@
 
 透過 USB ADB 掃描 Samsung One UI Home 的應用程式畫面，依 Google Play 台灣商店的主要類別產生繁體中文資料夾預覽。
 
+## Windows 啟動器
+
+在專案根目錄雙擊 `OneSort.exe`。視窗直接讀取本機資料夾紀錄，可搜尋 App 名稱或套件名稱。重掃手機、產生分類預覽、實機驗證與整理可從工具列操作，執行進度會顯示在「執行紀錄」。
+
+查看本機紀錄與預覽時可離線。手機操作沿用專案的 `.venv` 和 Android SDK，請將啟動器留在專案根目錄。
+
+若取得的是原始碼，可在設定好下節的 Python 環境後建立啟動器。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\build_launcher.ps1
+```
+
 ## 環境
 
 - Windows 11、Python 3.13、Android SDK Platform-Tools 與 Build-Tools（含 `aapt2`）
@@ -27,6 +40,37 @@ py -3.13 -m venv .venv
 - `data/apps_inventory.json` 保存可見圖示、套件、Activity、原資料夾及身分比對狀態。
 - `data/app_categories.json` 保存每個圖示的類別、來源、商店連結及建議動作。
 - `data/classification_preview.md` 供確認分類與搬移方案。
+- `data/folder_layout.json` 保存資料夾、App、套件名稱、散置 App 及紀錄時間。
 - `screenshots/scan/` 保存每頁截圖與 UI 階層，資料夾內容保存為 UI 階層。
 
-目前 CLI 支援掃描與預覽。資料夾搬移、確認後執行與中斷恢復仍待實機驗證。
+## 單一分類實機測試
+
+先確認分類預覽，再執行以下命令。正式命令需要輸入 `YES`。
+
+```powershell
+.\.venv\Scripts\python.exe main.py apply --category "音樂與音訊" --dry-run
+.\.venv\Scripts\python.exe main.py apply --category "音樂與音訊"
+.\.venv\Scripts\python.exe main.py verify
+```
+
+實機流程支援同一抽屜頁、2 至 3 個散置 App 建立單一新資料夾。執行前重新掃描抽屜，只有目標圖示唯一且選取狀態核對一致才建立。若同名資料夾已含完全相同的 App，再次執行會報告已存在。
+
+`data/checkpoint.json` 保存建立前的 App 和資料夾位置，以及建立、命名和驗證的階段。`verify` 重新掃描並比對整個抽屜，只接受計畫中的新資料夾和 App 移動。若命名後驗證中斷，可以重跑 `verify`。操作截圖與 UI 階層保存在 `screenshots/apply/` 和 `screenshots/verify/`。
+
+## 全量整理與資料夾紀錄
+
+```powershell
+.\.venv\Scripts\python.exe main.py apply --all --dry-run
+.\.venv\Scripts\python.exe main.py apply --all
+.\.venv\Scripts\python.exe main.py layout
+.\.venv\Scripts\python.exe main.py verify --full
+.\.venv\Scripts\python.exe main.py resume
+```
+
+全量整理以最後產生的分類預覽為準，需要輸入 `YES`。每個分類整理完會核對資料夾成員，再更新本機紀錄。若舊資料夾的成員依方案都要移出，工具可將該資料夾改名為目的分類，再搬走其餘成員。
+
+One UI 可能自動解散只剩一個 App 的舊資料夾。重掃確認剩餘 App 位於抽屜時，工具在 `launcher_adjustments` 記錄這項變更。
+
+`layout` 讀取本機紀錄，無需連接手機。若曾在手機上手動整理、安裝或移除 App，執行 `scan` 更新紀錄。需要核對全量方案是否仍與實機一致時用 `verify --full`。
+
+全量整理以 `data/bulk_checkpoint.json` 記錄已完成的分類與當前操作。中斷後可用 `resume` 繼續。若操作是否落地無法從實機資料夾辨識，工具會停在該分類。增量整理仍待實作。
