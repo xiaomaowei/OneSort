@@ -69,6 +69,7 @@ class Launcher:
         self.package_filter = tk.StringVar()
         self.location_filter = tk.StringVar(value=ALL_LOCATIONS)
         self.location_choices = {ALL_LOCATIONS: ALL_APPS}
+        self.app_scope = ALL_APPS
         self.sort_field = "name"
         self.sort_descending = False
         self.notice = tk.StringVar(value="就緒")
@@ -182,7 +183,7 @@ class Launcher:
         left.grid(row=2, column=0, rowspan=2, sticky="nsew", padx=(0, 14))
         self.folder_table = self.table(left, (
             ("folder", "名稱", 170, False), ("count", "App", 55, False)))
-        self.folder_table.bind("<<TreeviewSelect>>", self.refresh_apps)
+        self.folder_table.bind("<<TreeviewSelect>>", self.on_folder_selected)
 
         filters = ttk.Frame(self.layout_tab, style="Surface.TFrame")
         filters.grid(row=0, column=1, sticky="ew", pady=(0, 9))
@@ -235,9 +236,25 @@ class Launcher:
 
     def clear_app_filters(self):
         for field, default in ((self.query, ""), (self.name_filter, ""), (self.package_filter, ""),
-                               (self.location_filter, ALL_LOCATIONS)):
+                               (self.location_filter, self.scope_location(self.app_scope))):
             if field.get() != default:
                 field.set(default)
+
+    def scope_location(self, scope):
+        if scope is ALL_APPS:
+            return ALL_LOCATIONS
+        return f"資料夾 · {scope}" if scope else "散置 App"
+
+    def on_folder_selected(self, *_):
+        scope = self.selected_folder()
+        self.location_combo.configure(state="readonly" if scope is ALL_APPS else "disabled")
+        if scope != self.app_scope:
+            self.app_scope = scope
+            location = self.scope_location(scope)
+            if self.location_filter.get() != location:
+                self.location_filter.set(location)
+                return
+        self.refresh_apps()
 
     def update_app_headings(self):
         for field, column, label in APP_COLUMNS:
@@ -327,7 +344,7 @@ class Launcher:
         self.location_combo.configure(values=tuple(self.location_choices))
         if self.location_filter.get() not in self.location_choices:
             self.location_filter.set(ALL_LOCATIONS)
-        self.refresh_apps()
+        self.on_folder_selected()
         self.summary.set(f"{len(rows)} 個 App　·　{len(groups) - 1} 個草稿資料夾")
         self.render_preview()
         self.scan_button.state(["!disabled"])
@@ -369,11 +386,11 @@ class Launcher:
         chosen = self.folder_table.selection()
         if not chosen or not getattr(self, "folder_groups", None):
             return
-        _, name, apps = self.folder_groups[int(chosen[0])]
+        scope, name, apps = self.folder_groups[int(chosen[0])]
         term = self.query.get().strip().casefold()
         name_filter = self.name_filter.get().strip().casefold()
         package_filter = self.package_filter.get().strip().casefold()
-        location = self.location_choices.get(self.location_filter.get(), ALL_APPS)
+        location = self.location_choices.get(self.location_filter.get(), ALL_APPS) if scope is ALL_APPS else ALL_APPS
         selected_packages = {self.visible_apps[int(index)]["package_name"]
                              for index in self.app_table.selection()}
         selected_packages.discard(None)
@@ -387,7 +404,9 @@ class Launcher:
         self.visible_apps = sorted((app for app in apps if matches(app)),
                                    key=lambda app: (app[self.sort_field] or "").casefold(),
                                    reverse=self.sort_descending)
-        self.detail_title.set(f"{name}（{len(self.visible_apps)}）")
+        visible = len(self.visible_apps)
+        count = str(visible) if visible == len(apps) else f"{visible}／{len(apps)}"
+        self.detail_title.set(f"{name}（{count}）")
         self.app_table.delete(*self.app_table.get_children())
         selected_rows = []
         for index, app in enumerate(self.visible_apps):
