@@ -40,12 +40,15 @@ def one_folder(plan, mapping, name):
     return Counter(row["name"] for row in observed_rows(plan, mapping) if row["folder"] == name)
 
 
-def check_installations(adb, plan):
+def installed_launcher_packages(adb):
     user = adb.shell("cmd", "activity", "get-current-user")
     activities = adb.shell("cmd", "package", "query-activities", "--components", "--user", user,
                            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER")
-    packages = {line.split("/", 1)[0] for line in activities.splitlines() if "/" in line}
-    if not set(positions(plan)) <= packages:
+    return {line.split("/", 1)[0] for line in activities.splitlines() if "/" in line}
+
+
+def check_installations(adb, plan):
+    if not set(positions(plan)) <= installed_launcher_packages(adb):
         raise RuntimeError("手機已安裝的 App 與草稿不同，請重新掃描。")
 
 
@@ -60,6 +63,25 @@ def folder_page(ui, tree, target):
         tree = ui.wait(f"資料夾第 {current} 頁", lambda snap: folder_members(snap) is not None
                        and folder_position(unique(snap, "folder_container")) == (current, count))
     return tree
+
+
+def app_version_at(ui, live, item):
+    name, page, folder = item["name"], item["drawer_page"], item["folder"]
+    if folder:
+        tree = open_folder(ui, folder, page, live["drawer_pages"])
+        tree = folder_page(ui, tree, item["folder_page"])
+        scope = lambda snap: unique(snap, "open_folder_cell_layout")
+        visible = lambda snap: folder_members(snap) is not None
+    else:
+        tree = go_to_page(ui, ui.open_drawer(), page, live["drawer_pages"])
+        scope = drawer_grid
+        visible = lambda snap: drawer_position(snap) == (page, live["drawer_pages"])
+    tree = settled_icons(ui, f"核對 {name} 的位置", scope, visible)
+    icons = nodes(scope(tree), "icon_container")
+    index = item["position"] - 1
+    if not 0 <= index < len(icons) or unique(icons[index], "icon").get("text") != name:
+        raise RuntimeError(f"同名圖示位置已改變：{name}")
+    return inspect_version(ui, icons[index], name)
 
 
 def check_duplicates(ui, plan, mapping, live):
@@ -79,22 +101,7 @@ def check_duplicates(ui, plan, mapping, live):
         expected = Counter((row["folder"], versions[row["package_name"]]) for row in targets)
         actual = Counter()
         for item in (row for row in live["icons"] if row["name"] == name):
-            page, folder = item["drawer_page"], item["folder"]
-            if folder:
-                tree = open_folder(ui, folder, page, live["drawer_pages"])
-                tree = folder_page(ui, tree, item["folder_page"])
-                scope = lambda snap: unique(snap, "open_folder_cell_layout")
-                visible = lambda snap: folder_members(snap) is not None
-            else:
-                tree = go_to_page(ui, ui.open_drawer(), page, live["drawer_pages"])
-                scope = drawer_grid
-                visible = lambda snap: drawer_position(snap) == (page, live["drawer_pages"])
-            tree = settled_icons(ui, f"核對 {name} 的位置", scope, visible)
-            icons = nodes(scope(tree), "icon_container")
-            index = item["position"] - 1
-            if index >= len(icons) or unique(icons[index], "icon").get("text") != name:
-                raise RuntimeError(f"同名圖示位置已改變：{name}")
-            actual[(folder, inspect_version(ui, icons[index], name))] += 1
+            actual[(item["folder"], app_version_at(ui, live, item))] += 1
         if actual != expected:
             raise RuntimeError(f"同名 App 的實機套件位置不符：{name}")
 
@@ -259,7 +266,7 @@ def sync_manual(adb, root, approved_plan=None, resume=False):
                 state["pending"] = None
                 save_snapshot(checkpoint, state)
         if drawer_layout(live) != expected_layout(plan, state["mapping"]):
-            raise RuntimeError("實機與同步中斷前的紀錄不符，請檢查手機目前畫面。")
+            raise RuntimeError("實機與同步中斷前的紀錄不符，請使用「從手機更新」後重新預覽。")
     else:
         if state and state["status"] == "running":
             raise RuntimeError("手動同步尚未驗證完成，請先接續。")
@@ -276,7 +283,7 @@ def sync_manual(adb, root, approved_plan=None, resume=False):
         live = scan_drawer(ui)
         mapping = positions(plan)
         if drawer_layout(live) != expected_layout(plan, mapping):
-            raise RuntimeError("手機布局與草稿的起點不同，請先重掃並核對草稿。")
+            raise RuntimeError("手機布局與草稿的起點不同，請使用「從手機更新」後重新預覽。")
         check_duplicates(ui, plan, mapping, live)
         state = {"serial": adb.serial, "status": "running", "next": 0, "pending": None,
                  "mapping": mapping, "plan": plan}

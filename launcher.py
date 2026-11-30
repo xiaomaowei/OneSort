@@ -121,7 +121,7 @@ class Launcher:
         toolbar = ttk.Frame(self.window, padding=(20, 14, 20, 12))
         toolbar.pack(fill="x")
         self.preview_button = self.button(toolbar, "同步到手機…", self.review_sync, "Primary.TButton")
-        self.scan_button = self.button(toolbar, "重掃手機", lambda: self.run("重掃手機", "scan"))
+        self.scan_button = self.button(toolbar, "從手機更新", self.import_phone)
         self.resume_button = self.button(toolbar, "接續同步…", self.resume)
         self.reset_button = self.button(toolbar, "以手機紀錄重開草稿…", self.reset_draft)
         ttk.Label(toolbar, textvariable=self.summary, foreground=MUTED).pack(side="right")
@@ -330,27 +330,27 @@ class Launcher:
         self.refresh_apps()
         self.summary.set(f"{len(rows)} 個 App　·　{len(groups) - 1} 個草稿資料夾")
         self.render_preview()
-        self.scan_button.state(["disabled"] if self.sync_pending else ["!disabled"])
+        self.scan_button.state(["!disabled"])
         self.resume_button.state(["!disabled"] if self.sync_pending else ["disabled"])
         self.preview_button.state(["!disabled"] if rows and not self.sync_pending else ["disabled"])
         self.reset_button.state(["!disabled"] if self.draft and not self.sync_pending and edited(self.draft)
                                 else ["disabled"])
         for control in self.editor_controls:
             control.state(["!disabled"] if self.draft and not self.sync_pending else ["disabled"])
-        status = ("同步尚未完成，可從 Checkpoint 接續" if self.sync_pending else
+        status = ("同步尚未完成；若已在手機手動更改，請從手機更新" if self.sync_pending else
                   "手機紀錄已更新，請先核對草稿起點" if self.stale else
                   "草稿已儲存於電腦" if self.draft and edited(self.draft) else
-                  "草稿與手機紀錄一致" if rows else "請先連接手機並重掃")
+                  "草稿與手機紀錄一致" if rows else "請先連接手機並從手機更新")
         self.notice.set(status)
 
     def render_preview(self):
         self.displayed_plan = None
         if self.sync_pending:
-            content = "有一項手動同步尚待完成。請使用「接續同步」。"
+            content = "有一項手動同步尚待完成。若已在手機手動更改配置，請使用「從手機更新」。"
         elif self.stale:
             content = "手機紀錄已在草稿建立後更新。請以新紀錄重新開啟草稿。"
         elif not self.draft:
-            content = "連接手機並重掃後，就能開始手動分類。"
+            content = "連接手機並從手機更新後，就能開始手動分類。"
         else:
             try:
                 self.displayed_plan = make_manual_plan(self.draft)
@@ -458,7 +458,7 @@ class Launcher:
         if not selected:
             messagebox.showinfo("批次移動", "先選取至少一個 App。", parent=self.window)
         elif any(not row["package_name"] for row in selected):
-            messagebox.showinfo("批次移動", "選取項目包含套件未核實的 App，請先重掃手機。", parent=self.window)
+            messagebox.showinfo("批次移動", "選取項目包含套件未核實的 App，請先從手機更新。", parent=self.window)
             return []
         return selected
 
@@ -508,6 +508,16 @@ class Launcher:
     def review_sync(self):
         self.render_preview()
         self.tabs.select(self.preview_tab)
+
+    def import_phone(self):
+        if self.sync_pending or (self.draft and edited(self.draft)):
+            if not messagebox.askyesno(
+                "從手機更新",
+                "將讀取手機目前的位置並備份原草稿。沒有衝突的草稿搬移會保留，兩邊都改動的 App 會採用手機位置。要繼續嗎？",
+                default="no", parent=self.window
+            ):
+                return
+        self.run("從手機更新", "from-phone")
 
     def confirm_sync(self):
         plan = self.displayed_plan

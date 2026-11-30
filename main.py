@@ -11,6 +11,7 @@ from modules.classifier import classify, load_json
 from modules.folder_manager import apply_pilot, pilot_plan, verify_pilot
 from modules.manual_plan import draft_path, new_draft, plan_digest, preview_text, read_snapshot, save_snapshot
 from modules.manual_sync import current_plan, sync_manual
+from modules.phone_import import import_from_phone
 
 
 ROOT = Path(__file__).resolve().parent
@@ -21,6 +22,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     scan_parser = commands.add_parser("scan", help="掃描可見的 App 與資料夾")
     scan_parser.add_argument("--serial", help="多台 USB 裝置時指定 ADB serial")
+    phone_import = commands.add_parser("from-phone", help="讀取手機配置並更新手動草稿起點")
+    phone_import.add_argument("--serial", help="多台 USB 裝置時指定 ADB serial")
     classifier = commands.add_parser("classify", help="依 Google Play 台灣商店主要類別規劃")
     classifier.add_argument("--refresh", action="store_true", help="重新讀取 Google Play 商店頁面")
     commands.add_parser("preview", help="顯示最新分類預覽")
@@ -49,6 +52,8 @@ def main():
             scan(ADB(args.serial), ROOT)
             inventory = load_json(ROOT / "data" / "apps_inventory.json")
             write_layout(ROOT, inventory["apps"], "完整抽屜掃描", inventory["evidence"])
+        elif args.command == "from-phone":
+            import_from_phone(ADB(args.serial), ROOT)
         elif args.command == "classify":
             classify(ROOT, args.refresh)
         elif args.command == "preview":
